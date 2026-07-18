@@ -1,8 +1,32 @@
-# quizzo
-An online collaborative quiz game
+# Quizeree
 
-![Quizzo](https://apifr.azurewebsites.net/uploads/637223096355271636_image.png "Quizzo Homescreen")
+An online collaborative quiz game — create a quiz room, share the room code with friends, and play together in real time.
 
-To Play visit [quizzo.xyz](https://www.quizzo.xyz)
+> Quizeree is the revival and rebrand of the original **Quizzo** project.
 
-You can read more about it [here](https://www.faisalrashid.online/blogs/Introducing-Quizzo)
+## Project structure
+
+| Folder | Description |
+|---|---|
+| `Quizeree.Web.Api` | ASP.NET Core Web API (Entity Framework Core, SQL Server / MySQL / SQLite) |
+| `quizeree-spa-react` | React + TypeScript single-page app (Create React App) |
+
+## Running locally
+
+**API**
+
+```bash
+cd Quizeree.Web.Api/Quizeree.Api
+dotnet ef database update
+dotnet run
+```
+
+**Frontend**
+
+```bash
+cd quizeree-spa-react
+npm install
+npm start
+```
+
+Point the frontend at your local API by switching `apiUrl` in `quizeree-spa-react/src/environments/environment.dev.ts`.
