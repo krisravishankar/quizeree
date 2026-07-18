@@ -1,8 +1,5 @@
-.vs/slnx.sqlite
-.vs/slnx.sqlite-journal
-.vs/VSWorkspaceState.json
-.vs/Quizzo/v16/.suo
+.vs/
 
 # Local Netlify folder
 .netlify
-/Quizzo.Web.Api/Quizzo.Api/appsettings.Production.json
+/Quizeree.Web.Api/Quizeree.Api/appsettings.Production.json
