@@ -21,6 +21,7 @@ interface ICreateGameState {
     timerMode: TimerMode;
     questionDuration: number;
     advancing: boolean;
+    editingQuestionId: string | null;
 }
 
 class CreateGame extends Component<any, ICreateGameState> {
@@ -62,6 +63,7 @@ class CreateGame extends Component<any, ICreateGameState> {
             timerMode: 'self_paced',
             questionDuration: config.questionTime,
             advancing: false,
+            editingQuestionId: null,
         };
     }
 
@@ -196,24 +198,41 @@ class CreateGame extends Component<any, ICreateGameState> {
 
     onAddQuestion = async () => {
         try {
-            const newQuestion: IQuestion = { ...this.state.questionToAdd };
-            const questionIsValid: boolean = this.validateQuestion(newQuestion);
+            const questionData: IQuestion = { ...this.state.questionToAdd };
+            const questionIsValid: boolean = this.validateQuestion(questionData);
             if (!questionIsValid) return;
 
             this.props.showLoader();
-            const questionId: string = await this.addQuestion(
-                newQuestion,
-                this.state.quizData.roomCode
-            );
-            newQuestion.id = questionId;
 
-            const questions = [...this.state.questions];
-            questions.push(newQuestion);
-
-            this.setState({
-                questions: questions,
-                questionToAdd: this.emptyQuestion,
-            });
+            if (this.state.editingQuestionId) {
+                // Editing an existing question.
+                const editingId = this.state.editingQuestionId;
+                await this.updateQuestion(
+                    questionData,
+                    editingId,
+                    this.state.quizData.roomCode
+                );
+                questionData.id = editingId;
+                const questions = this.state.questions.map((q) =>
+                    q.id === editingId ? questionData : q
+                );
+                this.setState({
+                    questions: questions,
+                    questionToAdd: this.emptyQuestion,
+                    editingQuestionId: null,
+                });
+            } else {
+                // Adding a new question.
+                const questionId: string = await this.addQuestion(
+                    questionData,
+                    this.state.quizData.roomCode
+                );
+                questionData.id = questionId;
+                this.setState({
+                    questions: [...this.state.questions, questionData],
+                    questionToAdd: this.emptyQuestion,
+                });
+            }
             this.props.hideLoader();
         } catch (err) {
             this.props.hideLoader();
@@ -230,6 +249,41 @@ class CreateGame extends Component<any, ICreateGameState> {
         );
         console.log(resp);
         return resp.data.id as string;
+    };
+
+    updateQuestion = async (
+        question: IQuestion,
+        questionId: string,
+        roomCode: string
+    ): Promise<void> => {
+        await axios.post(
+            `${config.apiUrl}questions/${roomCode}/${questionId}/UpdateQuestion`,
+            question
+        );
+    };
+
+    onEditQuestion = (question: IQuestion) => {
+        // Load the chosen question back into the form for editing.
+        const copy: IQuestion = {
+            id: question.id,
+            questionText: question.questionText,
+            answers: question.answers.map((a) => ({
+                answerText: a.answerText,
+                isCorrect: !!a.isCorrect,
+            })),
+        };
+        this.setState({
+            questionToAdd: copy,
+            editingQuestionId: question.id ?? null,
+        });
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+    };
+
+    onCancelEdit = () => {
+        this.setState({
+            questionToAdd: this.emptyQuestion,
+            editingQuestionId: null,
+        });
     };
 
     validateQuestion = (question: IQuestion) => {
@@ -437,6 +491,7 @@ class CreateGame extends Component<any, ICreateGameState> {
                             key={question.id ? question.id : i}
                             question={question}
                             questionNumber={i + 1}
+                            onEdit={this.onEditQuestion}
                         />
                     );
                 });
@@ -511,8 +566,18 @@ class CreateGame extends Component<any, ICreateGameState> {
                                 className="button clear-button"
                                 onClick={this.onAddQuestion}
                             >
-                                + Add Question
+                                {this.state.editingQuestionId
+                                    ? 'Save Changes'
+                                    : '+ Add Question'}
                             </button>
+                            {this.state.editingQuestionId && (
+                                <button
+                                    className="button clear-button"
+                                    onClick={this.onCancelEdit}
+                                >
+                                    Cancel
+                                </button>
+                            )}
                         </div>
                         {addedQuestions}
                     </div>
