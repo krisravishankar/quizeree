@@ -1,9 +1,3 @@
-.vs/
-
-# Local Netlify folder
-.netlify
-/Quizeree.Web.Api/Quizeree.Api/appsettings.Production.json
-
 # Secrets / local env (never commit)
 .env
 .env.*
