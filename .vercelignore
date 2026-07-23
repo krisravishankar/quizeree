@@ -1,0 +1,12 @@
+# .NET Web API — not part of the Vercel (SPA + serverless) deployment.
+Quizeree.Web.Api/
+
+# API test files and local-only tooling config are not runtime functions.
+# Excluding them keeps them from being picked up by the `api/*.ts` build glob.
+api/*.test.ts
+api/drizzle.config.ts
+
+# Secrets / local env (belt-and-suspenders; also gitignored).
+.env
+.env.*
+!.env.example
