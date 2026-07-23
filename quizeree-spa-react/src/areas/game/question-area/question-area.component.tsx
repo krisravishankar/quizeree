@@ -7,7 +7,8 @@ type QuestionAreaProps = {
     question?: IQuestion,
     selectOption: any,
     selectedOption: string,
-    questionNumber: number
+    questionNumber: number,
+    duration?: number
 }
 
 
@@ -32,9 +33,11 @@ const QuestionArea: FunctionComponent<QuestionAreaProps> = props => {
             </div>
         )
     })
+    const timerDuration = props.duration && props.duration > 0 ? props.duration : config.questionTime;
+    const timerWidth = Math.max(0, Math.min(100, (props.timer / timerDuration) * 100));
     return (
         <Fragment>
-            <div className={classes.timer} style={{width: ((props.timer / config.questionTime) * 100).toString() + '%'}}></div>
+            <div className={classes.timer} style={{width: timerWidth.toString() + '%'}}></div>
             <div className={questionAreaClasses.join(' ')}>
                 <div className={classes.questionText}>
                     <small>Q. </small>{props.question?.questionText}

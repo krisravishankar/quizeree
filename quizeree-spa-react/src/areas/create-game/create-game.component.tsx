@@ -10,6 +10,7 @@ import CreateGameInfo from './create-game-info/create-game-info.component';
 import FinishGameInfo from './finish-create-info/finish-game-info.component';
 import { IQuiz } from '../../interfaces/IQuiz';
 import QuestionArea from '../game/question-area/question-area.component';
+import { IRoomState, TimerMode } from '../../interfaces/IRoomState';
 
 interface ICreateGameState {
     quizData: IQuiz;
@@ -17,6 +18,9 @@ interface ICreateGameState {
     questionToAdd: IQuestion;
     addingQuestions: boolean;
     currentQuestionIndex: number;
+    timerMode: TimerMode;
+    questionDuration: number;
+    advancing: boolean;
 }
 
 class CreateGame extends Component<any, ICreateGameState> {
@@ -54,9 +58,15 @@ class CreateGame extends Component<any, ICreateGameState> {
             questions: [],
             questionToAdd: this.emptyQuestion,
             addingQuestions: false,
-            currentQuestionIndex: 0
+            currentQuestionIndex: 0,
+            timerMode: 'self_paced',
+            questionDuration: config.questionTime,
+            advancing: false,
         };
     }
+
+    // Display-only progress ticker (self-paced mode); kept for cleanup.
+    private progressInterval?: ReturnType<typeof setInterval>;
 
     componentDidMount = async () => {
         this.props.showLoader(true);
@@ -75,15 +85,59 @@ class CreateGame extends Component<any, ICreateGameState> {
                 return;
             }
 
+            // The timer mode / duration are not part of the room payload; read
+            // them from the timer-state endpoint (issue #6/#7) so a returning
+            // admin lands with the mode this room was actually configured for.
+            const roomState = await this.getRoomState(roomCode);
+            const timerMode: TimerMode = roomState?.timerMode ?? this.state.timerMode;
+            const questionDuration =
+                roomState?.questionDurationSeconds &&
+                roomState.questionDurationSeconds > 0
+                    ? roomState.questionDurationSeconds
+                    : this.state.questionDuration;
+
             this.setState({
                 quizData: quizData,
                 questions: questions,
                 addingQuestions: questions?.length > 0,
+                timerMode: timerMode,
+                questionDuration: questionDuration,
+                currentQuestionIndex:
+                    roomState?.currentQuestionIndex != null &&
+                    roomState.currentQuestionIndex >= 0
+                        ? roomState.currentQuestionIndex
+                        : 0,
             });
+
+            // Resume the display-only ticker if we're rejoining a running
+            // self-paced game.
+            if (quizData.startedAtUtc && timerMode === 'self_paced') {
+                this.startProgressTimer();
+            }
             this.props.hideLoader();
         } catch (err) {
             this.props.hideLoader();
             this.props.history.replace('/');
+        }
+    };
+
+    componentWillUnmount = () => {
+        if (this.progressInterval) {
+            clearInterval(this.progressInterval);
+            this.progressInterval = undefined;
+        }
+    };
+
+    getRoomState = async (
+        roomCode: string
+    ): Promise<IRoomState | undefined> => {
+        try {
+            const resp = await axios.get<IRoomState>(
+                `${config.apiUrl}quizrooms/${roomCode}/GetRoomState`
+            );
+            return resp.data;
+        } catch (err) {
+            return undefined;
         }
     };
 
@@ -237,7 +291,16 @@ class CreateGame extends Component<any, ICreateGameState> {
             this.setState({
                 quizData: quizData,
             });
-            this.startProgressTimer();
+
+            if (this.state.timerMode === 'creator_controlled') {
+                // Reveal the first question to all players; from here the creator
+                // drives progress via the "Next Question" button.
+                await this.advanceQuestion(0);
+            } else {
+                // Self-paced: players advance themselves; the creator's screen
+                // just mirrors the expected progress.
+                this.startProgressTimer();
+            }
             this.props.hideLoader();
         } catch (err) {
             this.props.hideLoader();
@@ -245,9 +308,15 @@ class CreateGame extends Component<any, ICreateGameState> {
     };
 
     startProgressTimer = () => {
-        const interval = setInterval(() => {
+        if (this.progressInterval) {
+            clearInterval(this.progressInterval);
+        }
+        this.progressInterval = setInterval(() => {
             if (this.state.currentQuestionIndex === this.state.questions.length - 1) {
-                clearInterval(interval);
+                if (this.progressInterval) {
+                    clearInterval(this.progressInterval);
+                    this.progressInterval = undefined;
+                }
                 return;
             }
             this.setState(currState => {
@@ -255,8 +324,54 @@ class CreateGame extends Component<any, ICreateGameState> {
                     currentQuestionIndex: currState.currentQuestionIndex + 1
                 }
             })
-        }, config.questionTime * 1000);
+        }, this.state.questionDuration * 1000);
     }
+
+    // Creator-controlled: tell the server to move to the next (or a specific)
+    // question. All players pick this up via GetRoomState polling.
+    advanceQuestion = async (questionIndex?: number) => {
+        const body: { adminCode: string; questionIndex?: number } = {
+            adminCode: `${this.state.quizData.adminCode}`,
+        };
+        if (questionIndex !== undefined) {
+            body.questionIndex = questionIndex;
+        }
+        const resp = await axios.post<{ currentQuestionIndex: number | null }>(
+            `${config.apiUrl}quizrooms/${this.state.quizData.roomCode}/AdvanceQuestion`,
+            body
+        );
+        const nextIndex = resp.data.currentQuestionIndex;
+        if (nextIndex != null && nextIndex >= 0) {
+            this.setState({ currentQuestionIndex: nextIndex });
+        }
+    };
+
+    onNextQuestion = async () => {
+        if (
+            this.state.advancing ||
+            this.state.currentQuestionIndex >= this.state.questions.length - 1
+        ) {
+            return;
+        }
+        this.setState({ advancing: true });
+        try {
+            await this.advanceQuestion();
+        } finally {
+            this.setState({ advancing: false });
+        }
+    };
+
+    onChangeTimerMode = (mode: TimerMode) => {
+        this.setState({ timerMode: mode });
+    };
+
+    onChangeQuestionDuration = (e: any) => {
+        const value = Number(e.target.value);
+        this.setState({
+            questionDuration:
+                Number.isFinite(value) && value > 0 ? value : config.questionTime,
+        });
+    };
 
     onStopGame = async () => {
         if (this.state.quizData.stoppedAtUtc) {
@@ -290,7 +405,11 @@ class CreateGame extends Component<any, ICreateGameState> {
     readyQuiz = async () => {
         if (this.state.quizData.isReady) return;
         await axios.post(
-            `${config.apiUrl}quizrooms/${this.state.quizData.roomCode}/readyquiz`
+            `${config.apiUrl}quizrooms/${this.state.quizData.roomCode}/readyquiz`,
+            {
+                timerMode: this.state.timerMode,
+                questionDurationSeconds: this.state.questionDuration,
+            }
         );
         const quizData = { ...this.state.quizData };
         quizData.isReady = true;
@@ -338,6 +457,49 @@ class CreateGame extends Component<any, ICreateGameState> {
                         </button>
                     </div>
                     <div className={classes.createGameContent}>
+                        <div className={classes.timerModeSelector}>
+                            <div className={classes.timerModeTitle}>Timer Mode</div>
+                            <label className={classes.timerModeOption}>
+                                <input
+                                    type="radio"
+                                    name="timerMode"
+                                    checked={this.state.timerMode === 'self_paced'}
+                                    onChange={() => this.onChangeTimerMode('self_paced')}
+                                />
+                                <span>
+                                    <strong>Self-paced</strong> &ndash; each player has
+                                    their own countdown and auto-advances.
+                                </span>
+                            </label>
+                            <label className={classes.timerModeOption}>
+                                <input
+                                    type="radio"
+                                    name="timerMode"
+                                    checked={this.state.timerMode === 'creator_controlled'}
+                                    onChange={() =>
+                                        this.onChangeTimerMode('creator_controlled')
+                                    }
+                                />
+                                <span>
+                                    <strong>Creator-controlled</strong> &ndash; you advance
+                                    every player together with a <em>Next Question</em>{' '}
+                                    button.
+                                </span>
+                            </label>
+                            <div className={classes.timerDurationRow}>
+                                <label htmlFor="questionDuration">
+                                    Seconds per question:
+                                </label>
+                                <input
+                                    id="questionDuration"
+                                    className="input"
+                                    type="number"
+                                    min={1}
+                                    value={this.state.questionDuration}
+                                    onChange={this.onChangeQuestionDuration}
+                                />
+                            </div>
+                        </div>
                         <AddQuestionForm
                             question={this.state.questionToAdd}
                             questionChange={this.onChangeQuestion}
@@ -384,6 +546,25 @@ class CreateGame extends Component<any, ICreateGameState> {
                         selectOption={() => { }}
                         question={this.state.questions[this.state.currentQuestionIndex]}
                         selectedOption={'none'} timer={0} />
+                    {this.state.timerMode === 'creator_controlled' ? (
+                        <div className={classes.nextQuestionArea}>
+                            {this.state.currentQuestionIndex <
+                            this.state.questions.length - 1 ? (
+                                <button
+                                    className="button primary-button large-button"
+                                    onClick={this.onNextQuestion}
+                                    disabled={this.state.advancing}
+                                >
+                                    Next Question
+                                </button>
+                            ) : (
+                                <p>
+                                    This is the last question. Press{' '}
+                                    <strong>Stop Game</strong> when everyone is done.
+                                </p>
+                            )}
+                        </div>
+                    ) : null}
                 </div>
             )
         }
