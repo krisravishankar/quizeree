@@ -1,6 +1,6 @@
 import type { VercelRequest, VercelResponse } from '@vercel/node';
 import { sql } from 'drizzle-orm';
-import { db } from './db/client';
+import { db } from './db/client.js';
 
 /**
  * Database health check.
