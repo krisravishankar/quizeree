@@ -8,28 +8,55 @@ An online collaborative quiz game — create a quiz room, share the room code wi
 
 | Folder | Description |
 |---|---|
-| `Quizeree.Web.Api` | ASP.NET Core Web API (Entity Framework Core, SQL Server / MySQL / SQLite) |
-| `quizeree-spa-react` | React + TypeScript single-page app (Create React App) |
+| `api` | Serverless API — Node + TypeScript on Vercel (`@vercel/node`), Neon Postgres via Drizzle ORM. A catch-all function (`api/[[...route]].ts`) ports the original .NET controllers, plus `api/health.ts` and `api/db-check.ts`. |
+| `quizeree-spa-react` | Single-page app — Vite + React 18 + TypeScript 5. Calls the API same-origin under `/api/`. |
+
+Both packages deploy together as a **single Vercel project** (see [Deploying to Vercel](#deploying-to-vercel)).
 
 ## Running locally
 
-**API**
+You need a Neon Postgres database. Create one at [neon.tech](https://neon.tech), then
+copy its **pooled** connection string.
+
+**API** (serverless functions)
 
 ```bash
-cd Quizeree.Web.Api/Quizeree.Api
-dotnet ef database update
-dotnet run
+cd api
+npm install
+cp .env.example .env   # then set DATABASE_URL to your Neon pooled connection string
+npx vercel dev         # serves the functions locally (default: http://localhost:3000)
 ```
+
+`DATABASE_URL` is read by `api/db/client.ts`. Never commit it — `.env` is gitignored.
+
+The Drizzle schema lives in `api/db/schema.ts`; apply migrations with
+`npm run db:generate` + `npm run db:migrate` (config in `api/drizzle.config.ts`).
 
 **Frontend**
 
 ```bash
 cd quizeree-spa-react
 npm install
-npm start
+cp .env.example .env    # optional overrides; all values have defaults
+npm run dev             # Vite dev server (default: http://localhost:5173)
 ```
 
-Point the frontend at your local API by switching `apiUrl` in `quizeree-spa-react/src/environments/environment.dev.ts`.
+The frontend calls the API through a relative `/api/` base, so no API URL needs
+to be configured. In development, Vite proxies `/api` to the local functions
+server (`VITE_API_PROXY_TARGET`, default `http://localhost:3000`); to point at a
+different API base entirely, set `VITE_API_URL` (keep the trailing slash). See
+`quizeree-spa-react/README.md` for the full list of env vars.
+
+## Tests
+
+The API ships Neon-backed tests that drive the real serverless handler end to
+end (scoring, leaderboard, timer mode, and a full-lifecycle E2E for both timer
+modes). With `DATABASE_URL` set in `api/.env`:
+
+```bash
+cd api
+npm test
+```
 
 ## Deploying to Vercel
 
@@ -53,7 +80,7 @@ Routing:
 
 `{ "handle": "filesystem" }` serves the built static files and the `/api/*` functions first; anything else falls through to `index.html`, so client-side routes (e.g. `/game/:id/:username`) survive a hard refresh. `/api/*` never hits the SPA fallback because the optional catch-all function `api/[[...route]].ts` matches all `/api/*` paths.
 
-`.vercelignore` keeps the `.NET` project, the API test files (`api/*.test.ts`), and local-only tooling config (`api/drizzle.config.ts`) out of the deployment.
+`.vercelignore` keeps the API test files (`api/*.test.ts`) and local-only tooling config (`api/drizzle.config.ts`) out of the deployment.
 
 ### Environment variables
 
