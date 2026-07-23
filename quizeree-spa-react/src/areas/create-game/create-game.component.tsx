@@ -104,7 +104,7 @@ class CreateGame extends Component<any, ICreateGameState> {
     };
 
     onChangeQuestion = (newValue: string) => {
-        let questionToAdd = { ...this.state.questionToAdd };
+        const questionToAdd = { ...this.state.questionToAdd };
         questionToAdd.questionText = newValue;
         this.setState({
             questionToAdd: questionToAdd,
@@ -112,9 +112,9 @@ class CreateGame extends Component<any, ICreateGameState> {
     };
 
     onChangeOption = (newValue: string, optionIndex: number) => {
-        let questionToAdd = { ...this.state.questionToAdd };
-        let questionAnswers = [...questionToAdd.answers];
-        let questionOption = { ...questionAnswers[optionIndex] };
+        const questionToAdd = { ...this.state.questionToAdd };
+        const questionAnswers = [...questionToAdd.answers];
+        const questionOption = { ...questionAnswers[optionIndex] };
         questionOption.answerText = newValue;
         questionAnswers[optionIndex] = questionOption;
         questionToAdd.answers = questionAnswers;
@@ -124,8 +124,8 @@ class CreateGame extends Component<any, ICreateGameState> {
     };
 
     onSetCorrectOption = (optionIndex: number) => {
-        let questionToAdd = { ...this.state.questionToAdd };
-        let questionAnswers: IAnswer[] = [...questionToAdd.answers].map(
+        const questionToAdd = { ...this.state.questionToAdd };
+        const questionAnswers: IAnswer[] = [...questionToAdd.answers].map(
             (answer, i) => {
                 return {
                     answerText: answer.answerText,
