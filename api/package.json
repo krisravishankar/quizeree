@@ -1,0 +1,19 @@
+{
+  "name": "quizeree-api",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Quizeree serverless API (Node + TypeScript) for Vercel",
+  "type": "module",
+  "scripts": {
+    "build": "tsc --noEmit",
+    "lint": "eslint . --ext .ts"
+  },
+  "devDependencies": {
+    "@types/node": "^20.11.30",
+    "@typescript-eslint/eslint-plugin": "^7.4.0",
+    "@typescript-eslint/parser": "^7.4.0",
+    "@vercel/node": "^3.0.21",
+    "eslint": "^8.57.0",
+    "typescript": "^5.4.3"
+  }
+}
