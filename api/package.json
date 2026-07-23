@@ -7,7 +7,7 @@
   "scripts": {
     "build": "tsc --noEmit",
     "lint": "eslint . --ext .ts",
-    "test": "tsx scoring.test.ts && tsx leaderboard.test.ts",
+    "test": "tsx scoring.test.ts && tsx leaderboard.test.ts && tsx timer.test.ts",
     "db:generate": "drizzle-kit generate",
     "db:migrate": "drizzle-kit migrate"
   },

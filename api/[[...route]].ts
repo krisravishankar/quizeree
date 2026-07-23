@@ -106,13 +106,58 @@ async function findRoomByCodeCi(
 
 // --- QuizRooms handlers -----------------------------------------------------
 
-async function createRoom(res: VercelResponse): Promise<void> {
+/** Valid values for the `timer_mode` enum (mirrors db/schema.ts). */
+const TIMER_MODES = ['self_paced', 'creator_controlled'] as const;
+type TimerMode = (typeof TIMER_MODES)[number];
+
+/** Optional timer settings accepted at room-create / ready time (issue #6). */
+interface TimerSettingsInput {
+  timerMode?: string | null;
+  questionDurationSeconds?: number | string | null;
+}
+
+/**
+ * Normalise optional timer settings from a request body into a partial update
+ * for `quiz_rooms`. Only well-formed values are applied; anything missing or
+ * invalid is omitted so the column defaults (`self_paced`, 30) stand.
+ */
+function timerSettingsUpdate(input: TimerSettingsInput): {
+  timerMode?: TimerMode;
+  questionDurationSeconds?: number;
+} {
+  const update: { timerMode?: TimerMode; questionDurationSeconds?: number } = {};
+
+  if (
+    typeof input.timerMode === 'string' &&
+    (TIMER_MODES as readonly string[]).includes(input.timerMode)
+  ) {
+    update.timerMode = input.timerMode as TimerMode;
+  }
+
+  if (
+    input.questionDurationSeconds !== undefined &&
+    input.questionDurationSeconds !== null
+  ) {
+    const duration = Number(input.questionDurationSeconds);
+    if (Number.isFinite(duration) && duration > 0) {
+      update.questionDurationSeconds = Math.floor(duration);
+    }
+  }
+
+  return update;
+}
+
+async function createRoom(
+  res: VercelResponse,
+  input: TimerSettingsInput,
+): Promise<void> {
   const inserted = await db
     .insert(quizRooms)
     .values({
       roomCode: randomString(6),
       adminCode: randomString(4, true),
       name: `Quizeree_${new Date().toISOString()}`,
+      ...timerSettingsUpdate(input),
     })
     .returning();
   sendJson(res, 200, inserted[0]);
@@ -282,19 +327,122 @@ async function startQuiz(res: VercelResponse, roomCode: string): Promise<void> {
   sendEmpty(res, 200);
 }
 
-async function readyQuiz(res: VercelResponse, roomCode: string): Promise<void> {
+async function readyQuiz(
+  res: VercelResponse,
+  roomCode: string,
+  input: TimerSettingsInput,
+): Promise<void> {
   const room = await findRoomByCodeExact(roomCode);
   if (!room) {
     sendEmpty(res, 500);
     return;
   }
-  if (!room.isReady) {
+  // Persist any timer settings the creator supplied on the ready call (they may
+  // also be set at Create). Applied even if the room is already ready so the
+  // creator can adjust before starting.
+  const timerUpdate = timerSettingsUpdate(input);
+  if (!room.isReady || Object.keys(timerUpdate).length > 0) {
     await db
       .update(quizRooms)
-      .set({ isReady: true, lastUpdatedOnUtc: new Date() })
+      .set({ isReady: true, ...timerUpdate, lastUpdatedOnUtc: new Date() })
       .where(eq(quizRooms.id, room.id));
   }
   sendEmpty(res, 200);
+}
+
+/**
+ * Creator-controlled question advance (issue #6). Guarded by the room's admin
+ * code, mirroring GetQuizRoomForAdmin: the room is looked up by both roomCode
+ * AND adminCode, so a wrong (or missing) admin code matches no row and the
+ * request is rejected with 403.
+ *
+ * Sets `current_question_started_at_utc = now()` and moves
+ * `current_question_index` to `questionIndex` when a valid one is provided,
+ * otherwise increments it (null -> 0). Only meaningful in `creator_controlled`
+ * mode, but the endpoint does not hard-fail other modes — the client
+ * (getRoomState) is the arbiter of which fields matter.
+ */
+interface AdvanceQuestionInput {
+  adminCode?: string | null;
+  questionIndex?: number | string | null;
+}
+
+async function advanceQuestion(
+  res: VercelResponse,
+  roomCode: string,
+  input: AdvanceQuestionInput,
+): Promise<void> {
+  const adminCode = input.adminCode ?? '';
+  const rows = await db
+    .select()
+    .from(quizRooms)
+    .where(
+      and(eq(quizRooms.roomCode, roomCode), eq(quizRooms.adminCode, adminCode)),
+    );
+  const room = rows[0];
+  if (!room) {
+    // Wrong/missing admin code (or unknown room): reject like an auth failure.
+    sendJson(res, 403, { error: 'Invalid admin code' });
+    return;
+  }
+
+  let nextIndex: number;
+  if (
+    input.questionIndex !== undefined &&
+    input.questionIndex !== null &&
+    Number.isFinite(Number(input.questionIndex)) &&
+    Number(input.questionIndex) >= 0
+  ) {
+    nextIndex = Math.floor(Number(input.questionIndex));
+  } else {
+    nextIndex = room.currentQuestionIndex === null
+      ? 0
+      : room.currentQuestionIndex + 1;
+  }
+
+  const now = new Date();
+  const updated = await db
+    .update(quizRooms)
+    .set({
+      currentQuestionIndex: nextIndex,
+      currentQuestionStartedAtUtc: now,
+      lastUpdatedOnUtc: now,
+    })
+    .where(eq(quizRooms.id, room.id))
+    .returning();
+
+  const saved = updated[0];
+  sendJson(res, 200, {
+    timerMode: saved.timerMode,
+    questionDurationSeconds: saved.questionDurationSeconds,
+    currentQuestionIndex: saved.currentQuestionIndex,
+    currentQuestionStartedAtUtc: saved.currentQuestionStartedAtUtc,
+  });
+}
+
+/**
+ * Anonymous polling endpoint (issue #6). Returns the room's timer state so
+ * clients can drive the active question. The server is the source of truth for
+ * the current question in creator-controlled mode.
+ */
+async function getRoomState(
+  res: VercelResponse,
+  roomCode: string,
+): Promise<void> {
+  const room = await findRoomByCodeCi(roomCode);
+  if (!room) {
+    sendEmpty(res, 404);
+    return;
+  }
+  sendJson(res, 200, {
+    timerMode: room.timerMode,
+    questionDurationSeconds: room.questionDurationSeconds,
+    currentQuestionIndex: room.currentQuestionIndex,
+    currentQuestionStartedAtUtc: room.currentQuestionStartedAtUtc,
+    startedAtUtc: room.startedAtUtc,
+    stoppedAtUtc: room.stoppedAtUtc,
+    isActive: room.startedAtUtc !== null && room.stoppedAtUtc === null,
+  });
 }
 
 /**
@@ -818,7 +966,7 @@ const routes: Route[] = [
   {
     method: 'POST',
     pattern: ['quizrooms', 'create'],
-    handle: (_req, res) => createRoom(res),
+    handle: (req, res) => createRoom(res, body<TimerSettingsInput>(req)),
   },
   {
     method: 'GET',
@@ -844,7 +992,19 @@ const routes: Route[] = [
   {
     method: 'POST',
     pattern: ['quizrooms', ':roomCode', 'readyquiz'],
-    handle: (_req, res, p) => readyQuiz(res, p.roomCode),
+    handle: (req, res, p) =>
+      readyQuiz(res, p.roomCode, body<TimerSettingsInput>(req)),
+  },
+  {
+    method: 'POST',
+    pattern: ['quizrooms', ':roomCode', 'advancequestion'],
+    handle: (req, res, p) =>
+      advanceQuestion(res, p.roomCode, body<AdvanceQuestionInput>(req)),
+  },
+  {
+    method: 'GET',
+    pattern: ['quizrooms', ':roomCode', 'getroomstate'],
+    handle: (_req, res, p) => getRoomState(res, p.roomCode),
   },
   {
     method: 'GET',
