@@ -1,0 +1,903 @@
+import type { VercelRequest, VercelResponse } from '@vercel/node';
+import { and, asc, desc, eq, inArray, sql } from 'drizzle-orm';
+import { db } from './db/client';
+import {
+  answers,
+  participants,
+  questions,
+  quizRooms,
+  responses,
+} from './db/schema';
+
+/**
+ * Catch-all serverless function that ports the original .NET Web API
+ * controllers (QuizRooms, Questions, Participants, Responses) to Node +
+ * Drizzle over Neon.
+ *
+ * The .NET routing was case-INSENSITIVE, and the React frontend mixes casing
+ * freely (`quizrooms` and `QuizRooms`, `startquiz` and `StartQuiz`,
+ * `postResponse`, `PostParticipant`, ...). We reproduce that by matching the
+ * static path segments case-insensitively while preserving the *raw* case of
+ * captured parameters (roomCode / username / adminCode). This matters because
+ * the ported queries mirror the .NET string comparisons exactly — some are
+ * case-sensitive (`RoomCode == roomCode`) and some are not
+ * (`RoomCode.ToLower() == roomCode.ToLower()`).
+ *
+ * `api/health.ts` and `api/db-check.ts` remain separate static functions and
+ * take precedence over this catch-all on Vercel.
+ */
+
+const POINTS = 10;
+
+// --- small response helpers -------------------------------------------------
+
+function sendJson(res: VercelResponse, status: number, body: unknown): void {
+  res.status(status).json(body);
+}
+
+function sendEmpty(res: VercelResponse, status: number): void {
+  res.status(status).send('');
+}
+
+// --- utilities --------------------------------------------------------------
+
+function randomString(length: number, numeric = false): string {
+  const chars = numeric
+    ? '0123456789'
+    : 'ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789';
+  let out = '';
+  for (let i = 0; i < length; i += 1) {
+    out += chars.charAt(Math.floor(Math.random() * chars.length));
+  }
+  return out;
+}
+
+type QuizRoomRow = typeof quizRooms.$inferSelect;
+
+/** Shape returned to the frontend for a quiz room (mirrors QuizRoomDto). */
+function toQuizRoomDto(room: QuizRoomRow): {
+  id: number;
+  name: string;
+  roomCode: string;
+  adminCode: string | null;
+  startedAtUtc: Date | null;
+  stoppedAtUtc: Date | null;
+  isReady: boolean;
+} {
+  return {
+    id: room.id,
+    name: room.name,
+    roomCode: room.roomCode,
+    adminCode: room.adminCode,
+    startedAtUtc: room.startedAtUtc,
+    stoppedAtUtc: room.stoppedAtUtc,
+    isReady: room.isReady,
+  };
+}
+
+async function findRoomByCodeExact(
+  roomCode: string,
+): Promise<QuizRoomRow | undefined> {
+  const rows = await db
+    .select()
+    .from(quizRooms)
+    .where(eq(quizRooms.roomCode, roomCode));
+  return rows[0];
+}
+
+async function findRoomByCodeCi(
+  roomCode: string,
+): Promise<QuizRoomRow | undefined> {
+  const rows = await db
+    .select()
+    .from(quizRooms)
+    .where(sql`lower(${quizRooms.roomCode}) = ${roomCode.toLowerCase()}`);
+  return rows[0];
+}
+
+// --- QuizRooms handlers -----------------------------------------------------
+
+async function createRoom(res: VercelResponse): Promise<void> {
+  const inserted = await db
+    .insert(quizRooms)
+    .values({
+      roomCode: randomString(6),
+      adminCode: randomString(4, true),
+      name: `Quizeree_${new Date().toISOString()}`,
+    })
+    .returning();
+  sendJson(res, 200, inserted[0]);
+}
+
+async function getRoomForParticipant(
+  res: VercelResponse,
+  roomCode: string,
+  username: string,
+): Promise<void> {
+  const room = await findRoomByCodeExact(roomCode);
+  if (!room) {
+    sendEmpty(res, 404);
+    return;
+  }
+
+  const participantRows = await db
+    .select()
+    .from(participants)
+    .where(
+      and(
+        eq(participants.quizRoomId, room.id),
+        sql`lower(${participants.name}) = ${username.toLowerCase()}`,
+      ),
+    );
+  const participant = participantRows[0];
+  if (!participant) {
+    sendEmpty(res, 404);
+    return;
+  }
+
+  const respondedRows = await db
+    .select({ questionId: responses.questionId })
+    .from(responses)
+    .where(eq(responses.participantId, participant.id));
+  const answered = new Set(respondedRows.map((r) => r.questionId));
+
+  const questionRows = await db
+    .select()
+    .from(questions)
+    .where(eq(questions.quizRoomId, room.id))
+    .orderBy(asc(questions.id));
+
+  const answerRows = questionRows.length
+    ? await db
+        .select()
+        .from(answers)
+        .where(
+          inArray(
+            answers.questionId,
+            questionRows.map((q) => q.id),
+          ),
+        )
+        .orderBy(asc(answers.id))
+    : [];
+
+  const questionDtos = questionRows
+    .filter((q) => !answered.has(q.id))
+    .map((q) => ({
+      id: q.id,
+      questionText: q.questionText,
+      answers: answerRows
+        .filter((a) => a.questionId === q.id)
+        .map((a) => ({ id: a.id, answerText: a.answerText, isCorrect: null })),
+    }));
+
+  sendJson(res, 200, {
+    quizRoom: toQuizRoomDto(room),
+    questions: questionDtos,
+  });
+}
+
+async function getRoomForAdmin(
+  res: VercelResponse,
+  roomCode: string,
+  adminCode: string,
+): Promise<void> {
+  const rows = await db
+    .select()
+    .from(quizRooms)
+    .where(
+      and(eq(quizRooms.roomCode, roomCode), eq(quizRooms.adminCode, adminCode)),
+    );
+  const room = rows[0];
+  if (!room) {
+    sendEmpty(res, 404);
+    return;
+  }
+
+  const questionRows = await db
+    .select()
+    .from(questions)
+    .where(eq(questions.quizRoomId, room.id))
+    .orderBy(asc(questions.id));
+
+  const answerRows = questionRows.length
+    ? await db
+        .select()
+        .from(answers)
+        .where(
+          inArray(
+            answers.questionId,
+            questionRows.map((q) => q.id),
+          ),
+        )
+        .orderBy(asc(answers.id))
+    : [];
+
+  const questionDtos = questionRows.map((q) => ({
+    id: q.id,
+    questionText: q.questionText,
+    answers: answerRows
+      .filter((a) => a.questionId === q.id)
+      .map((a) => ({
+        id: a.id,
+        answerText: a.answerText,
+        isCorrect: a.id === q.correctAnswerId,
+      })),
+  }));
+
+  sendJson(res, 200, {
+    quizRoom: toQuizRoomDto(room),
+    questions: questionDtos,
+  });
+}
+
+async function isQuizActive(
+  res: VercelResponse,
+  roomCode: string,
+): Promise<void> {
+  const room = await findRoomByCodeExact(roomCode);
+  if (!room) {
+    sendEmpty(res, 500);
+    return;
+  }
+  sendJson(res, 200, room.startedAtUtc !== null && room.stoppedAtUtc === null);
+}
+
+async function isQuizReady(
+  res: VercelResponse,
+  roomCode: string,
+): Promise<void> {
+  const room = await findRoomByCodeExact(roomCode);
+  if (!room) {
+    sendEmpty(res, 500);
+    return;
+  }
+  sendJson(res, 200, room.isReady);
+}
+
+async function startQuiz(res: VercelResponse, roomCode: string): Promise<void> {
+  const room = await findRoomByCodeExact(roomCode);
+  if (!room) {
+    sendEmpty(res, 500);
+    return;
+  }
+  if (room.startedAtUtc === null) {
+    await db
+      .update(quizRooms)
+      .set({
+        startedAtUtc: new Date(),
+        stoppedAtUtc: null,
+        lastUpdatedOnUtc: new Date(),
+      })
+      .where(eq(quizRooms.id, room.id));
+  }
+  sendEmpty(res, 200);
+}
+
+async function readyQuiz(res: VercelResponse, roomCode: string): Promise<void> {
+  const room = await findRoomByCodeExact(roomCode);
+  if (!room) {
+    sendEmpty(res, 500);
+    return;
+  }
+  if (!room.isReady) {
+    await db
+      .update(quizRooms)
+      .set({ isReady: true, lastUpdatedOnUtc: new Date() })
+      .where(eq(quizRooms.id, room.id));
+  }
+  sendEmpty(res, 200);
+}
+
+/**
+ * Ports StopQuiz scoring FAITHFULLY from the .NET controller:
+ *   - a correct answer scores 10 points,
+ *   - the fastest correct responder gets a further 10-point bonus (issue #8
+ *     will later cut this to 1),
+ *   - ranks are assigned by descending score and the leaderboard is then read
+ *     back in descending-rank order (issue #9 will fix that ordering).
+ * Do not "fix" the bonus or ordering here.
+ */
+async function stopQuiz(res: VercelResponse, roomCode: string): Promise<void> {
+  const room = await findRoomByCodeCi(roomCode);
+  if (!room) {
+    sendEmpty(res, 500);
+    return;
+  }
+
+  if (room.stoppedAtUtc === null) {
+    const questionRows = await db
+      .select({ id: questions.id, correctAnswerId: questions.correctAnswerId })
+      .from(questions)
+      .where(eq(questions.quizRoomId, room.id));
+
+    const participantRows = await db
+      .select()
+      .from(participants)
+      .where(eq(participants.quizRoomId, room.id));
+
+    const participantIds = participantRows.map((p) => p.id);
+    const responseRows = participantIds.length
+      ? await db
+          .select()
+          .from(responses)
+          .where(inArray(responses.participantId, participantIds))
+      : [];
+
+    // Fastest correct response time per question (across all participants).
+    const fastestByQuestion = new Map<number, number>();
+    for (const r of responseRows) {
+      const q = questionRows.find((x) => x.id === r.questionId);
+      if (q && q.correctAnswerId !== null && r.answerId === q.correctAnswerId) {
+        const current = fastestByQuestion.get(r.questionId);
+        if (current === undefined || r.responseTime < current) {
+          fastestByQuestion.set(r.questionId, r.responseTime);
+        }
+      }
+    }
+
+    const responseScoreUpdates: { id: number; score: number }[] = [];
+    const participantScoreUpdates: { id: number; score: number }[] = [];
+
+    for (const participant of participantRows) {
+      const participantResponses = responseRows
+        .filter((r) => r.participantId === participant.id)
+        .sort(
+          (a, b) => a.createdOnUtc.getTime() - b.createdOnUtc.getTime(),
+        );
+
+      const answeredQuestions = new Set<number>();
+      let participantScore = participant.score;
+
+      for (const response of participantResponses) {
+        const question = questionRows.find((q) => q.id === response.questionId);
+        if (!question) {
+          continue;
+        }
+
+        if (
+          !answeredQuestions.has(response.questionId) &&
+          question.correctAnswerId === response.answerId
+        ) {
+          let responseScore = response.score + POINTS;
+
+          const fastest = fastestByQuestion.get(response.questionId);
+          if (response.responseTime === fastest) {
+            responseScore += POINTS;
+          }
+
+          participantScore += responseScore;
+          answeredQuestions.add(response.questionId);
+          responseScoreUpdates.push({ id: response.id, score: responseScore });
+        }
+      }
+
+      participantScoreUpdates.push({
+        id: participant.id,
+        score: participantScore,
+      });
+    }
+
+    // Rank: group by descending score, incrementing rank per distinct score.
+    const scoreById = new Map(
+      participantScoreUpdates.map((p) => [p.id, p.score]),
+    );
+    const ordered = [...participantRows].sort(
+      (a, b) => (scoreById.get(b.id) ?? 0) - (scoreById.get(a.id) ?? 0),
+    );
+    const rankById = new Map<number, number>();
+    let rank = 1;
+    let previousScore: number | null = null;
+    for (const participant of ordered) {
+      const score = scoreById.get(participant.id) ?? 0;
+      if (previousScore !== null && score !== previousScore) {
+        rank += 1;
+      }
+      rankById.set(participant.id, rank);
+      previousScore = score;
+    }
+
+    const now = new Date();
+    await Promise.all([
+      ...responseScoreUpdates.map((u) =>
+        db
+          .update(responses)
+          .set({ score: u.score, lastUpdatedOnUtc: now })
+          .where(eq(responses.id, u.id)),
+      ),
+      ...participantScoreUpdates.map((u) =>
+        db
+          .update(participants)
+          .set({
+            score: u.score,
+            rank: rankById.get(u.id) ?? 0,
+            lastUpdatedOnUtc: now,
+          })
+          .where(eq(participants.id, u.id)),
+      ),
+    ]);
+
+    await db
+      .update(quizRooms)
+      .set({ stoppedAtUtc: now, lastUpdatedOnUtc: now })
+      .where(eq(quizRooms.id, room.id));
+  }
+
+  sendEmpty(res, 200);
+}
+
+async function getLeaderboard(
+  res: VercelResponse,
+  roomCode: string,
+): Promise<void> {
+  const rows = await db
+    .select({
+      name: participants.name,
+      score: participants.score,
+      rank: participants.rank,
+    })
+    .from(participants)
+    .innerJoin(quizRooms, eq(participants.quizRoomId, quizRooms.id))
+    .where(sql`lower(${quizRooms.roomCode}) = ${roomCode.toLowerCase()}`)
+    .orderBy(desc(participants.rank));
+
+  const leaderboard = rows
+    .filter((p) => p.rank <= 10)
+    .map((p) => ({ id: null, name: p.name, score: p.score, rank: p.rank }));
+
+  sendJson(res, 200, leaderboard);
+}
+
+async function getParticipantResult(
+  res: VercelResponse,
+  roomCode: string,
+  username: string,
+): Promise<void> {
+  const rows = await db
+    .select({
+      score: participants.score,
+      rank: participants.rank,
+    })
+    .from(participants)
+    .innerJoin(quizRooms, eq(participants.quizRoomId, quizRooms.id))
+    .where(
+      and(
+        sql`lower(${quizRooms.roomCode}) = ${roomCode.toLowerCase()}`,
+        sql`lower(${participants.name}) = ${username.toLowerCase()}`,
+      ),
+    )
+    .limit(1);
+
+  const participant = rows[0];
+  if (!participant) {
+    sendEmpty(res, 404);
+    return;
+  }
+
+  sendJson(res, 200, {
+    id: null,
+    name: null,
+    score: participant.score,
+    rank: participant.rank,
+  });
+}
+
+async function getSolution(
+  res: VercelResponse,
+  roomCode: string,
+  username: string,
+): Promise<void> {
+  const room = await findRoomByCodeExact(roomCode);
+  if (!room) {
+    sendEmpty(res, 500);
+    return;
+  }
+  if (room.startedAtUtc === null || room.stoppedAtUtc === null) {
+    sendEmpty(res, 400);
+    return;
+  }
+
+  const participantRows = await db
+    .select()
+    .from(participants)
+    .where(
+      and(
+        eq(participants.quizRoomId, room.id),
+        sql`lower(${participants.name}) = ${username.toLowerCase()}`,
+      ),
+    );
+  const participant = participantRows[0];
+  if (!participant) {
+    sendEmpty(res, 500);
+    return;
+  }
+
+  const questionRows = await db
+    .select()
+    .from(questions)
+    .where(eq(questions.quizRoomId, room.id))
+    .orderBy(asc(questions.id));
+
+  const answerRows = questionRows.length
+    ? await db
+        .select({ id: answers.id, answerText: answers.answerText })
+        .from(answers)
+        .where(
+          inArray(
+            answers.questionId,
+            questionRows.map((q) => q.id),
+          ),
+        )
+    : [];
+  const answerText = new Map(answerRows.map((a) => [a.id, a.answerText]));
+
+  const participantResponses = await db
+    .select()
+    .from(responses)
+    .where(eq(responses.participantId, participant.id));
+
+  const solutions = questionRows.map((q) => {
+    const response = participantResponses
+      .filter((r) => r.questionId === q.id)
+      .sort((a, b) => a.createdOnUtc.getTime() - b.createdOnUtc.getTime())[0];
+
+    const selectedAnswerText = response
+      ? response.answerId !== null
+        ? answerText.get(response.answerId) ?? null
+        : null
+      : '';
+    const correctAnswerText =
+      q.correctAnswerId !== null
+        ? answerText.get(q.correctAnswerId) ?? null
+        : null;
+
+    return {
+      questionText: q.questionText,
+      selectedAnswerText,
+      correctAnswerText,
+      score: response ? response.score : 0,
+    };
+  });
+
+  sendJson(res, 200, solutions);
+}
+
+async function roomExists(res: VercelResponse, roomCode: string): Promise<void> {
+  if (!roomCode) {
+    sendJson(res, 200, false);
+    return;
+  }
+  const rows = await db
+    .select({ id: quizRooms.id })
+    .from(quizRooms)
+    .where(sql`lower(${quizRooms.roomCode}) = ${roomCode.toLowerCase()}`)
+    .limit(1);
+  sendJson(res, 200, rows.length > 0);
+}
+
+// --- Questions handler ------------------------------------------------------
+
+interface AnswerInput {
+  answerText: string;
+  isCorrect?: boolean | null;
+}
+
+interface QuestionInput {
+  questionText: string;
+  answers: AnswerInput[];
+}
+
+async function postQuestion(
+  res: VercelResponse,
+  roomCode: string,
+  body: QuestionInput,
+): Promise<void> {
+  const room = await findRoomByCodeExact(roomCode);
+  if (!room) {
+    sendEmpty(res, 500);
+    return;
+  }
+
+  const insertedQuestion = await db
+    .insert(questions)
+    .values({ questionText: body.questionText, quizRoomId: room.id })
+    .returning();
+  const question = insertedQuestion[0];
+
+  const answerInputs = body.answers ?? [];
+  let correctIndex = -1;
+  const insertedAnswers = [];
+  for (let i = 0; i < answerInputs.length; i += 1) {
+    const item = answerInputs[i];
+    const rows = await db
+      .insert(answers)
+      .values({ answerText: item.answerText, questionId: question.id })
+      .returning();
+    insertedAnswers.push(rows[0]);
+    if (item.isCorrect === true) {
+      correctIndex = i;
+    }
+  }
+
+  if (correctIndex >= 0) {
+    const correctAnswerId = insertedAnswers[correctIndex].id;
+    await db
+      .update(questions)
+      .set({ correctAnswerId, lastUpdatedOnUtc: new Date() })
+      .where(eq(questions.id, question.id));
+    question.correctAnswerId = correctAnswerId;
+  }
+
+  sendJson(res, 200, question);
+}
+
+// --- Participants handler ---------------------------------------------------
+
+interface ParticipantInput {
+  name: string;
+  score?: number;
+  rank?: number;
+}
+
+async function postParticipant(
+  res: VercelResponse,
+  roomCode: string,
+  body: ParticipantInput,
+): Promise<void> {
+  const room = await findRoomByCodeExact(roomCode);
+  if (!room) {
+    sendEmpty(res, 500);
+    return;
+  }
+
+  const existing = await db
+    .select()
+    .from(participants)
+    .where(eq(participants.quizRoomId, room.id));
+
+  const name = body.name ?? '';
+  if (
+    name.toLowerCase() === 'admin' ||
+    existing.some((p) => p.name.toLowerCase() === name.toLowerCase())
+  ) {
+    sendJson(res, 200, 'exists');
+    return;
+  }
+
+  const inserted = await db
+    .insert(participants)
+    .values({
+      name,
+      quizRoomId: room.id,
+      score: body.score ?? 0,
+      rank: body.rank ?? 0,
+    })
+    .returning();
+
+  sendJson(res, 200, inserted[0]);
+}
+
+// --- Responses handler ------------------------------------------------------
+
+interface ResponseInput {
+  questionId: number | string;
+  answerId?: number | string | null;
+  responseTime: number | string;
+}
+
+async function postResponse(
+  res: VercelResponse,
+  roomCode: string,
+  username: string,
+  body: ResponseInput,
+): Promise<void> {
+  const rows = await db
+    .select({ id: participants.id })
+    .from(participants)
+    .innerJoin(quizRooms, eq(participants.quizRoomId, quizRooms.id))
+    .where(
+      and(
+        sql`lower(${quizRooms.roomCode}) = ${roomCode.toLowerCase()}`,
+        sql`lower(${participants.name}) = ${username.toLowerCase()}`,
+      ),
+    );
+  const participant = rows[0];
+  if (!participant) {
+    sendEmpty(res, 500);
+    return;
+  }
+
+  const questionId = Number(body.questionId);
+  const answerId =
+    body.answerId === undefined || body.answerId === null
+      ? null
+      : Number(body.answerId);
+  const responseTime = Number(body.responseTime);
+
+  const existing = await db
+    .select({ id: responses.id })
+    .from(responses)
+    .where(
+      and(
+        eq(responses.participantId, participant.id),
+        eq(responses.questionId, questionId),
+      ),
+    );
+
+  if (existing.length === 0) {
+    await db.insert(responses).values({
+      participantId: participant.id,
+      questionId,
+      answerId,
+      responseTime,
+    });
+  }
+
+  sendEmpty(res, 200);
+}
+
+// --- routing ----------------------------------------------------------------
+
+type RouteParams = Record<string, string>;
+
+interface Route {
+  method: string;
+  /** Segments after `/api/`; literals match case-insensitively, `:x` captures. */
+  pattern: string[];
+  handle: (
+    req: VercelRequest,
+    res: VercelResponse,
+    params: RouteParams,
+  ) => Promise<void> | void;
+}
+
+function body<T>(req: VercelRequest): T {
+  return (req.body ?? {}) as T;
+}
+
+// Order matters: routes with literal segments must precede param-only routes
+// that share the same segment count (e.g. `/:roomCode/isquizactive` before
+// `/:roomCode/:username`).
+const routes: Route[] = [
+  {
+    method: 'POST',
+    pattern: ['quizrooms', 'create'],
+    handle: (_req, res) => createRoom(res),
+  },
+  {
+    method: 'GET',
+    pattern: ['quizrooms', 'getquizroomforadmin', ':roomCode', ':adminCode'],
+    handle: (_req, res, p) =>
+      getRoomForAdmin(res, p.roomCode, p.adminCode),
+  },
+  {
+    method: 'GET',
+    pattern: ['quizrooms', 'roomexists', ':roomCode'],
+    handle: (_req, res, p) => roomExists(res, p.roomCode),
+  },
+  {
+    method: 'POST',
+    pattern: ['quizrooms', ':roomCode', 'startquiz'],
+    handle: (_req, res, p) => startQuiz(res, p.roomCode),
+  },
+  {
+    method: 'POST',
+    pattern: ['quizrooms', ':roomCode', 'stopquiz'],
+    handle: (_req, res, p) => stopQuiz(res, p.roomCode),
+  },
+  {
+    method: 'POST',
+    pattern: ['quizrooms', ':roomCode', 'readyquiz'],
+    handle: (_req, res, p) => readyQuiz(res, p.roomCode),
+  },
+  {
+    method: 'GET',
+    pattern: ['quizrooms', ':roomCode', 'isquizactive'],
+    handle: (_req, res, p) => isQuizActive(res, p.roomCode),
+  },
+  {
+    method: 'GET',
+    pattern: ['quizrooms', ':roomCode', 'isquizready'],
+    handle: (_req, res, p) => isQuizReady(res, p.roomCode),
+  },
+  {
+    method: 'GET',
+    pattern: ['quizrooms', ':roomCode', 'getleaderboard'],
+    handle: (_req, res, p) => getLeaderboard(res, p.roomCode),
+  },
+  {
+    method: 'GET',
+    pattern: ['quizrooms', ':roomCode', ':username', 'getparticipantresult'],
+    handle: (_req, res, p) =>
+      getParticipantResult(res, p.roomCode, p.username),
+  },
+  {
+    method: 'GET',
+    pattern: ['quizrooms', ':roomCode', ':username', 'getsolution'],
+    handle: (_req, res, p) => getSolution(res, p.roomCode, p.username),
+  },
+  {
+    method: 'GET',
+    pattern: ['quizrooms', ':roomCode', ':username'],
+    handle: (_req, res, p) =>
+      getRoomForParticipant(res, p.roomCode, p.username),
+  },
+  {
+    method: 'POST',
+    pattern: ['questions', ':roomCode', 'postquestion'],
+    handle: (req, res, p) =>
+      postQuestion(res, p.roomCode, body<QuestionInput>(req)),
+  },
+  {
+    method: 'POST',
+    pattern: ['participants', ':roomCode', 'postparticipant'],
+    handle: (req, res, p) =>
+      postParticipant(res, p.roomCode, body<ParticipantInput>(req)),
+  },
+  {
+    method: 'POST',
+    pattern: ['responses', ':roomCode', ':username', 'postresponse'],
+    handle: (req, res, p) =>
+      postResponse(res, p.roomCode, p.username, body<ResponseInput>(req)),
+  },
+];
+
+/** Extract path segments after the leading `/api/` prefix. */
+function pathSegments(url: string): string[] {
+  const pathname = new URL(url, 'http://local').pathname;
+  const segments = pathname.split('/').filter((s) => s.length > 0);
+  if (segments.length > 0 && segments[0].toLowerCase() === 'api') {
+    segments.shift();
+  }
+  return segments.map((s) => decodeURIComponent(s));
+}
+
+function matchRoute(
+  method: string,
+  segments: string[],
+): { route: Route; params: RouteParams } | undefined {
+  for (const route of routes) {
+    if (route.method !== method) {
+      continue;
+    }
+    if (route.pattern.length !== segments.length) {
+      continue;
+    }
+    const params: RouteParams = {};
+    let matched = true;
+    for (let i = 0; i < route.pattern.length; i += 1) {
+      const patternSegment = route.pattern[i];
+      const actual = segments[i];
+      if (patternSegment.startsWith(':')) {
+        params[patternSegment.slice(1)] = actual;
+      } else if (patternSegment.toLowerCase() !== actual.toLowerCase()) {
+        matched = false;
+        break;
+      }
+    }
+    if (matched) {
+      return { route, params };
+    }
+  }
+  return undefined;
+}
+
+export default async function handler(
+  req: VercelRequest,
+  res: VercelResponse,
+): Promise<void> {
+  const method = (req.method ?? 'GET').toUpperCase();
+  const segments = pathSegments(req.url ?? '/');
+  const match = matchRoute(method, segments);
+
+  if (!match) {
+    sendJson(res, 404, { error: 'Not found' });
+    return;
+  }
+
+  try {
+    await match.route.handle(req, res, match.params);
+  } catch (error) {
+    const message = error instanceof Error ? error.message : 'unknown error';
+    sendJson(res, 500, { error: message });
+  }
+}
