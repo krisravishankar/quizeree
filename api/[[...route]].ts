@@ -1,13 +1,13 @@
 import type { VercelRequest, VercelResponse } from '@vercel/node';
 import { and, asc, desc, eq, inArray, sql } from 'drizzle-orm';
-import { db } from './db/client';
+import { db } from './db/client.js';
 import {
   answers,
   participants,
   questions,
   quizRooms,
   responses,
-} from './db/schema';
+} from './db/schema.js';
 
 /**
  * Catch-all serverless function that ports the original .NET Web API
