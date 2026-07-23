@@ -27,7 +27,16 @@ import {
  * take precedence over this catch-all on Vercel.
  */
 
+/** Points awarded for any correct answer. */
 const POINTS = 10;
+
+/**
+ * Extra points for the fastest correct response to a question (issue #8).
+ * A correct answer scores POINTS (10); the fastest correct response earns an
+ * additional FASTEST_BONUS (1), for 11 total — deliberately distinct from the
+ * base points so the two rewards can be tuned independently.
+ */
+const FASTEST_BONUS = 1;
 
 // --- small response helpers -------------------------------------------------
 
@@ -289,13 +298,21 @@ async function readyQuiz(res: VercelResponse, roomCode: string): Promise<void> {
 }
 
 /**
- * Ports StopQuiz scoring FAITHFULLY from the .NET controller:
- *   - a correct answer scores 10 points,
- *   - the fastest correct responder gets a further 10-point bonus (issue #8
- *     will later cut this to 1),
+ * Ports StopQuiz scoring from the .NET controller:
+ *   - a correct answer scores POINTS (10),
+ *   - the fastest correct responder to a question earns an additional
+ *     FASTEST_BONUS (1), for 11 total (issue #8 — was +10, now +1),
  *   - ranks are assigned by descending score and the leaderboard is then read
  *     back in descending-rank order (issue #9 will fix that ordering).
- * Do not "fix" the bonus or ordering here.
+ *
+ * Tie behaviour (fastest bonus): the bonus is keyed off the *minimum* correct
+ * response time per question, and every correct response whose responseTime
+ * equals that minimum receives +1. So if two participants tie for the fastest
+ * correct response, they BOTH get the bonus. This matches the original .NET
+ * behaviour (`response.ResponseTime == fastestResponseTime`) and rewards all
+ * genuinely-tied-fastest answers rather than arbitrarily picking one.
+ *
+ * Do not "fix" the leaderboard ordering here (issue #9).
  */
 async function stopQuiz(res: VercelResponse, roomCode: string): Promise<void> {
   const room = await findRoomByCodeCi(roomCode);
@@ -360,9 +377,11 @@ async function stopQuiz(res: VercelResponse, roomCode: string): Promise<void> {
         ) {
           let responseScore = response.score + POINTS;
 
+          // Fastest-correct bonus: +1 (FASTEST_BONUS), not +POINTS (issue #8).
+          // All responses tied at the minimum time receive it (see header).
           const fastest = fastestByQuestion.get(response.questionId);
           if (response.responseTime === fastest) {
-            responseScore += POINTS;
+            responseScore += FASTEST_BONUS;
           }
 
           participantScore += responseScore;
