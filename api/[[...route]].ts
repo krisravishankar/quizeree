@@ -835,6 +835,81 @@ async function postQuestion(
   sendJson(res, 200, question);
 }
 
+async function updateQuestion(
+  res: VercelResponse,
+  roomCode: string,
+  questionId: string,
+  body: QuestionInput,
+): Promise<void> {
+  const room = await findRoomByCodeExact(roomCode);
+  if (!room) {
+    sendEmpty(res, 500);
+    return;
+  }
+
+  const qid = Number(questionId);
+  if (!Number.isInteger(qid)) {
+    sendEmpty(res, 400);
+    return;
+  }
+
+  const existing = await db
+    .select()
+    .from(questions)
+    .where(and(eq(questions.id, qid), eq(questions.quizRoomId, room.id)));
+  if (existing.length === 0) {
+    sendEmpty(res, 404);
+    return;
+  }
+
+  // Update answers in place (keeps answer ids stable so existing responses,
+  // if any, stay valid) and insert extras only if the count grew.
+  const existingAnswers = await db
+    .select()
+    .from(answers)
+    .where(eq(answers.questionId, qid))
+    .orderBy(asc(answers.id));
+
+  const inputs = body.answers ?? [];
+  let correctAnswerId: number | null = null;
+  for (let i = 0; i < inputs.length; i += 1) {
+    const item = inputs[i];
+    if (i < existingAnswers.length) {
+      const row = existingAnswers[i];
+      await db
+        .update(answers)
+        .set({ answerText: item.answerText, lastUpdatedOnUtc: new Date() })
+        .where(eq(answers.id, row.id));
+      if (item.isCorrect === true) {
+        correctAnswerId = row.id;
+      }
+    } else {
+      const rows = await db
+        .insert(answers)
+        .values({ answerText: item.answerText, questionId: qid })
+        .returning();
+      if (item.isCorrect === true) {
+        correctAnswerId = rows[0].id;
+      }
+    }
+  }
+
+  await db
+    .update(questions)
+    .set({
+      questionText: body.questionText,
+      correctAnswerId,
+      lastUpdatedOnUtc: new Date(),
+    })
+    .where(eq(questions.id, qid));
+
+  sendJson(res, 200, {
+    ...existing[0],
+    questionText: body.questionText,
+    correctAnswerId,
+  });
+}
+
 // --- Participants handler ---------------------------------------------------
 
 interface ParticipantInput {
@@ -1043,6 +1118,12 @@ const routes: Route[] = [
     pattern: ['questions', ':roomCode', 'postquestion'],
     handle: (req, res, p) =>
       postQuestion(res, p.roomCode, body<QuestionInput>(req)),
+  },
+  {
+    method: 'POST',
+    pattern: ['questions', ':roomCode', ':questionId', 'updatequestion'],
+    handle: (req, res, p) =>
+      updateQuestion(res, p.roomCode, p.questionId, body<QuestionInput>(req)),
   },
   {
     method: 'POST',

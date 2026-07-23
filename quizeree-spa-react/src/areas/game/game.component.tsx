@@ -330,6 +330,13 @@ class Game extends Component<any, GameState> {
         return;
     };
 
+    onManualNext = () => {
+        // Self-paced only: once the player has answered, let them jump straight
+        // to the next question instead of waiting out the countdown.
+        this.clearTimer();
+        this.onNextQuestion();
+    };
+
     onViewResults = () => {
         this.props.history.push(
             `/results/${this.state.gameData?.roomCode}/${this.state.username}`
@@ -338,6 +345,7 @@ class Game extends Component<any, GameState> {
 
     render() {
         let gameArea = <WaitingArea />;
+        let nextButton = null;
 
         if (this.state.gameStarted && !this.state.gameOver) {
             gameArea = (
@@ -350,6 +358,30 @@ class Game extends Component<any, GameState> {
                     questionNumber={0}
                 />
             );
+
+            // Self-paced: after answering, offer an immediate advance.
+            if (
+                this.state.timerMode === 'self_paced' &&
+                this.state.currentOptionSelected
+            ) {
+                const questions = this.state.gameData?.questions || [];
+                const idx = questions.findIndex(
+                    (q) => q.id === this.state.currentQuestion?.id
+                );
+                const isLast = idx === questions.length - 1;
+                nextButton = (
+                    <div
+                        style={{ textAlign: 'center', marginTop: '25px' }}
+                    >
+                        <button
+                            className="button large-button primary-button"
+                            onClick={this.onManualNext}
+                        >
+                            {isLast ? 'Finish' : 'Next Question →'}
+                        </button>
+                    </div>
+                );
+            }
         }
 
         if (this.state.gameOver) {
@@ -358,7 +390,10 @@ class Game extends Component<any, GameState> {
 
         return (
             <div className={classes.game}>
-                <div className={classes.gameContainer}>{gameArea}</div>
+                <div className={classes.gameContainer}>
+                    {gameArea}
+                    {nextButton}
+                </div>
             </div>
         );
     }
