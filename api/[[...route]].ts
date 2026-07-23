@@ -444,10 +444,39 @@ async function stopQuiz(res: VercelResponse, roomCode: string): Promise<void> {
   sendEmpty(res, 200);
 }
 
+/**
+ * Top-10 leaderboard (issue #9).
+ *
+ * The original .NET query ordered by descending *rank* and filtered
+ * `rank <= 10`. Because ranks are dense and shared on ties, that could return
+ * MORE than 10 rows and listed the worst-of-the-top-ten first (rank 10 before
+ * rank 1) — the frontend had to re-sort to compensate.
+ *
+ * This version is correct on its own:
+ *   - orders by **score descending** (best first, i.e. ascending rank),
+ *   - applies a deterministic tiebreak for equal scores — earliest correct
+ *     activity (min createdOnUtc over that participant's correct responses,
+ *     NULLS LAST so participants with no correct answer sort after those who
+ *     have one), then name ascending, then id ascending,
+ *   - caps the result to **at most 10 rows** via SQL `LIMIT 10`, so tied ranks
+ *     can never overflow the top ten.
+ *
+ * The returned shape ({ id, name, score, rank }) is unchanged.
+ */
 async function getLeaderboard(
   res: VercelResponse,
   roomCode: string,
 ): Promise<void> {
+  // Earliest timestamp among this participant's *correct* responses. Used only
+  // as a tiebreak between equal scores; not returned to the client.
+  const firstCorrectAt = sql`(
+    select min(r.created_on_utc)
+    from responses r
+    join questions q on q.id = r.question_id
+    where r.participant_id = ${participants.id}
+      and r.answer_id = q.correct_answer_id
+  )`;
+
   const rows = await db
     .select({
       name: participants.name,
@@ -457,11 +486,20 @@ async function getLeaderboard(
     .from(participants)
     .innerJoin(quizRooms, eq(participants.quizRoomId, quizRooms.id))
     .where(sql`lower(${quizRooms.roomCode}) = ${roomCode.toLowerCase()}`)
-    .orderBy(desc(participants.rank));
+    .orderBy(
+      desc(participants.score),
+      sql`${firstCorrectAt} asc nulls last`,
+      asc(participants.name),
+      asc(participants.id),
+    )
+    .limit(10);
 
-  const leaderboard = rows
-    .filter((p) => p.rank <= 10)
-    .map((p) => ({ id: null, name: p.name, score: p.score, rank: p.rank }));
+  const leaderboard = rows.map((p) => ({
+    id: null,
+    name: p.name,
+    score: p.score,
+    rank: p.rank,
+  }));
 
   sendJson(res, 200, leaderboard);
 }
