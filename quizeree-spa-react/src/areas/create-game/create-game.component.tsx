@@ -70,6 +70,10 @@ class CreateGame extends Component<any, ICreateGameState> {
     // Display-only progress ticker (self-paced mode); kept for cleanup.
     private progressInterval?: ReturnType<typeof setInterval>;
 
+    // Ref to the question form so clicking "Edit" on a question lower down the
+    // page scrolls the form into view (otherwise the form updates off-screen).
+    private formRef = React.createRef<HTMLDivElement>();
+
     componentDidMount = async () => {
         this.props.showLoader(true);
         try {
@@ -272,11 +276,19 @@ class CreateGame extends Component<any, ICreateGameState> {
                 isCorrect: !!a.isCorrect,
             })),
         };
-        this.setState({
-            questionToAdd: copy,
-            editingQuestionId: question.id ?? null,
-        });
-        window.scrollTo({ top: 0, behavior: 'smooth' });
+        this.setState(
+            {
+                questionToAdd: copy,
+                editingQuestionId: question.id ?? null,
+            },
+            () => {
+                // Bring the form into view no matter how far down the admin was.
+                this.formRef.current?.scrollIntoView({
+                    behavior: 'smooth',
+                    block: 'start',
+                });
+            }
+        );
     };
 
     onCancelEdit = () => {
@@ -555,29 +567,50 @@ class CreateGame extends Component<any, ICreateGameState> {
                                 />
                             </div>
                         </div>
-                        <AddQuestionForm
-                            question={this.state.questionToAdd}
-                            questionChange={this.onChangeQuestion}
-                            optionChange={this.onChangeOption}
-                            setCorrectOption={this.onSetCorrectOption}
-                        />
-                        <div className={classes.addQuestion}>
-                            <button
-                                className="button clear-button"
-                                onClick={this.onAddQuestion}
-                            >
-                                {this.state.editingQuestionId
-                                    ? 'Save Changes'
-                                    : '+ Add Question'}
-                            </button>
+                        <div ref={this.formRef}>
                             {this.state.editingQuestionId && (
+                                <div
+                                    style={{
+                                        background: 'rgba(0, 134, 134, 0.12)',
+                                        color: 'rgb(0, 105, 105)',
+                                        border: '1px solid rgb(0, 134, 134)',
+                                        borderRadius: '8px',
+                                        padding: '10px 16px',
+                                        marginBottom: '14px',
+                                        fontWeight: 600,
+                                    }}
+                                >
+                                    Editing Question{' '}
+                                    {this.state.questions.findIndex(
+                                        (q) => q.id === this.state.editingQuestionId
+                                    ) + 1}{' '}
+                                    &mdash; update it below and click Save Changes.
+                                </div>
+                            )}
+                            <AddQuestionForm
+                                question={this.state.questionToAdd}
+                                questionChange={this.onChangeQuestion}
+                                optionChange={this.onChangeOption}
+                                setCorrectOption={this.onSetCorrectOption}
+                            />
+                            <div className={classes.addQuestion}>
                                 <button
                                     className="button clear-button"
-                                    onClick={this.onCancelEdit}
+                                    onClick={this.onAddQuestion}
                                 >
-                                    Cancel
+                                    {this.state.editingQuestionId
+                                        ? 'Save Changes'
+                                        : '+ Add Question'}
                                 </button>
-                            )}
+                                {this.state.editingQuestionId && (
+                                    <button
+                                        className="button clear-button"
+                                        onClick={this.onCancelEdit}
+                                    >
+                                        Cancel
+                                    </button>
+                                )}
+                            </div>
                         </div>
                         {addedQuestions}
                     </div>
