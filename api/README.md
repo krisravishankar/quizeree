@@ -1,0 +1,3 @@
+# Quizeree API
+
+Node + TypeScript serverless functions for Quizeree, deployed on Vercel. Each `*.ts` file in this directory is a serverless function (for example, `health.ts` is served at `/api/health`). To run locally, install the [Vercel CLI](https://vercel.com/docs/cli) (`npm i -g vercel`), then from this `api/` directory run `vercel dev`, which serves the functions on `http://localhost:3000` with hot reload; hit `http://localhost:3000/api/health` to confirm it returns `{ "status": "ok", "time": "<ISO timestamp>" }`. Use `npm run build` (type-check via `tsc --noEmit`) and `npm run lint` before committing.
