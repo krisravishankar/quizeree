@@ -98,6 +98,19 @@ const FinishGameInfo: FunctionComponent<FinishGameInfoProps> = (props) => {
             {actionInstructions}
             <div className={classes.gameControlsArea}>
                 {gameAction}
+                <a
+                    className="button primary-button large-button"
+                    href={`${window.location.origin}/facilitator/${props.roomCode}/${props.adminCode}`}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    style={{
+                        textDecoration: 'none',
+                        display: 'inline-block',
+                        marginLeft: '12px',
+                    }}
+                >
+                    Facilitator View
+                </a>
             </div>
         </div>
     );

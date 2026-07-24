@@ -1,5 +1,5 @@
 import type { VercelRequest, VercelResponse } from '@vercel/node';
-import { and, asc, desc, eq, inArray, sql } from 'drizzle-orm';
+import { and, asc, count, desc, eq, inArray, sql } from 'drizzle-orm';
 import { db } from './db/client.js';
 import {
   answers,
@@ -779,6 +779,46 @@ async function roomExists(res: VercelResponse, roomCode: string): Promise<void> 
   sendJson(res, 200, rows.length > 0);
 }
 
+// --- Facilitator: live player progress --------------------------------------
+
+async function getPlayerProgress(
+  res: VercelResponse,
+  roomCode: string,
+): Promise<void> {
+  const room = await findRoomByCodeExact(roomCode);
+  if (!room) {
+    sendEmpty(res, 500);
+    return;
+  }
+
+  const totalRows = await db
+    .select({ c: count() })
+    .from(questions)
+    .where(eq(questions.quizRoomId, room.id));
+  const total = Number(totalRows[0]?.c ?? 0);
+
+  // Each participant's completed count = number of responses (deduped one per
+  // question), joined so players with zero responses still appear.
+  const rows = await db
+    .select({
+      name: participants.name,
+      completed: count(responses.id),
+    })
+    .from(participants)
+    .leftJoin(responses, eq(responses.participantId, participants.id))
+    .where(eq(participants.quizRoomId, room.id))
+    .groupBy(participants.id, participants.name)
+    .orderBy(asc(participants.name));
+
+  sendJson(res, 200, {
+    total,
+    players: rows.map((r) => ({
+      name: r.name,
+      completed: Number(r.completed),
+    })),
+  });
+}
+
 // --- Questions handler ------------------------------------------------------
 
 interface AnswerInput {
@@ -1095,6 +1135,11 @@ const routes: Route[] = [
     method: 'GET',
     pattern: ['quizrooms', ':roomCode', 'getleaderboard'],
     handle: (_req, res, p) => getLeaderboard(res, p.roomCode),
+  },
+  {
+    method: 'GET',
+    pattern: ['quizrooms', ':roomCode', 'getplayerprogress'],
+    handle: (_req, res, p) => getPlayerProgress(res, p.roomCode),
   },
   {
     method: 'GET',
