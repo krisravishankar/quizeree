@@ -9,13 +9,18 @@ interface IPlayerProgress {
     completed: number;
 }
 
+interface IFacQuestion {
+    questionText: string;
+    answers: string[];
+}
+
 interface IFacilitatorState {
     roomCode: string;
     adminCode: string;
     total: number;
     players: IPlayerProgress[];
     loaded: boolean;
-    questions: string[];
+    questions: IFacQuestion[];
     showQuestions: boolean;
 }
 
@@ -42,17 +47,22 @@ class Facilitator extends Component<any, IFacilitatorState> {
         this.props.showLoader(true);
 
         // Validate the admin code before showing the dashboard. This call also
-        // returns the questions; we keep only the text (answers stay hidden).
+        // returns the questions with their answers; we keep the option text but
+        // drop the correct-answer flag so it is never sent to the DOM.
         try {
             const resp = await axios.get<{
-                questions: { questionText: string }[];
+                questions: {
+                    questionText: string;
+                    answers: { answerText: string }[];
+                }[];
             }>(
                 `${config.apiUrl}quizrooms/GetQuizRoomForAdmin/${roomCode}/${adminCode}`
             );
             this.setState({
-                questions: (resp.data.questions || []).map(
-                    (q) => q.questionText
-                ),
+                questions: (resp.data.questions || []).map((q) => ({
+                    questionText: q.questionText,
+                    answers: (q.answers || []).map((a) => a.answerText),
+                })),
             });
         } catch (err) {
             this.props.hideLoader();
@@ -181,7 +191,27 @@ class Facilitator extends Component<any, IFacilitatorState> {
                         {this.state.showQuestions && (
                             <ol className={classes.questionList}>
                                 {this.state.questions.map((q, i) => (
-                                    <li key={i}>{q}</li>
+                                    <li key={i} className={classes.questionItem}>
+                                        <div className={classes.qText}>
+                                            {q.questionText}
+                                        </div>
+                                        <ul className={classes.answerList}>
+                                            {q.answers.map((a, j) => (
+                                                <li key={j}>
+                                                    <span
+                                                        className={
+                                                            classes.optLetter
+                                                        }
+                                                    >
+                                                        {String.fromCharCode(
+                                                            65 + j
+                                                        )}
+                                                    </span>
+                                                    {a}
+                                                </li>
+                                            ))}
+                                        </ul>
+                                    </li>
                                 ))}
                             </ol>
                         )}
